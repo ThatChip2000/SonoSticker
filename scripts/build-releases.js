@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const distDir = path.join(rootDir, 'dist-release');
+const cacheDir = path.join(rootDir, '.release-cache');
 
 const PRODUCTION_ROOT_FILES = [
   'package-lock.json',
@@ -99,7 +100,95 @@ async function downloadFile(url, destPath) {
   await fs.writeFile(destPath, Buffer.from(arrBuf));
 }
 
+async function findNewestCachedNodeExe() {
+  try {
+    const entries = await fs.readdir(cacheDir, { withFileTypes: true });
+    const dirs = entries
+      .filter((e) => e.isDirectory() && /^node-v.+-win-x64$/i.test(e.name))
+      .map((e) => e.name)
+      .sort()
+      .reverse();
+    for (const dirName of dirs) {
+      const candidate = path.join(cacheDir, dirName, 'node.exe');
+      try {
+        await fs.access(candidate);
+        return { version: dirName.replace(/^node-|-win-x64$/gi, ''), exePath: candidate };
+      } catch {
+        // Ignore incomplete cache entry.
+      }
+    }
+  } catch {
+    // Cache directory does not exist yet.
+  }
+  return null;
+}
+
+async function getCachedPortableNodeExe() {
+  await fs.mkdir(cacheDir, { recursive: true });
+
+  let ltsVersion = null;
+  try {
+    ltsVersion = await resolveLatestLtsNodeVersion();
+  } catch (err) {
+    const fallback = await findNewestCachedNodeExe();
+    if (fallback) {
+      console.log(
+        `[WARN] No se pudo consultar nodejs.org (${err.message}); reutilizando caché local ${fallback.version}...`
+      );
+      return fallback.exePath;
+    }
+    throw err;
+  }
+
+  const cachedDir = path.join(cacheDir, `node-${ltsVersion}-win-x64`);
+  const cachedExe = path.join(cachedDir, 'node.exe');
+  try {
+    await fs.access(cachedExe);
+    console.log(`[INFO] Reutilizando Node.js portable en caché (${ltsVersion})...`);
+    return cachedExe;
+  } catch {
+    // Not cached yet; download and extract only node.exe.
+  }
+
+  const nodeZipName = `node-${ltsVersion}-win-x64.zip`;
+  const nodeZipUrl = `https://nodejs.org/dist/${ltsVersion}/${nodeZipName}`;
+  const nodeZipPath = path.join(cacheDir, `_tmp-${nodeZipName}`);
+  const nodeExtractDir = path.join(cacheDir, `_tmp-extract-${ltsVersion}`);
+
+  try {
+    console.log(`[INFO] Descargando Node.js portable ${ltsVersion} al caché local...`);
+    await downloadFile(nodeZipUrl, nodeZipPath);
+
+    run('powershell', [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-Command',
+      `Expand-Archive -Path '${nodeZipPath}' -DestinationPath '${nodeExtractDir}' -Force`,
+    ]);
+
+    const extractedNodeExe = path.join(nodeExtractDir, `node-${ltsVersion}-win-x64`, 'node.exe');
+    await fs.mkdir(cachedDir, { recursive: true });
+    await fs.copyFile(extractedNodeExe, cachedExe);
+    return cachedExe;
+  } finally {
+    await fs.rm(nodeZipPath, { force: true }).catch(() => {});
+    await fs.rm(nodeExtractDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 function zipFolder(sourceFolder, zipPath) {
+  const parentDir = path.dirname(sourceFolder);
+  const folderName = path.basename(sourceFolder);
+  try {
+    execFileSync('tar.exe', ['-a', '-c', '-f', zipPath, '-C', parentDir, folderName], {
+      stdio: 'inherit',
+    });
+    return;
+  } catch {
+    // Fall back to PowerShell Compress-Archive if tar.exe is unavailable.
+  }
+
   execFileSync(
     'powershell',
     [
@@ -138,7 +227,7 @@ function assertZipClean(zipPath) {
 
   const lines = out.split(/\r?\n/).filter(Boolean);
   const bad = lines.filter((line) =>
-    /(^|\/)(auth_info|captured-sticker\.json|tmp-uploads|tmp-previews|test-assets|scripts|\.git)(\/|$)|(^|\/)src\/poc\.js$/i.test(
+    /(^|\/)(auth_info|captured-sticker\.json|tmp-uploads|tmp-previews|test-assets|scripts|\.release-cache|\.git)(\/|$)|(^|\/)src\/poc\.js$/i.test(
       line
     )
   );
@@ -200,27 +289,10 @@ async function main() {
   await copyAppFiles(ligeroStaging, { portable: false });
   await copyAppFiles(portableStaging, { portable: true });
 
-  const ltsVersion = await resolveLatestLtsNodeVersion();
-  const nodeZipName = `node-${ltsVersion}-win-x64.zip`;
-  const nodeZipUrl = `https://nodejs.org/dist/${ltsVersion}/${nodeZipName}`;
-  const nodeZipPath = path.join(distDir, '_node.zip');
-  const nodeExtractDir = path.join(distDir, '_node_extract');
-
-  console.log(`[INFO] Descargando Node.js portable ${ltsVersion}...`);
-  await downloadFile(nodeZipUrl, nodeZipPath);
-
-  run('powershell', [
-    '-NoProfile',
-    '-ExecutionPolicy',
-    'Bypass',
-    '-Command',
-    `Expand-Archive -Path '${nodeZipPath}' -DestinationPath '${nodeExtractDir}' -Force`,
-  ]);
-
-  const extractedNodeExe = path.join(nodeExtractDir, `node-${ltsVersion}-win-x64`, 'node.exe');
+  const cachedNodeExe = await getCachedPortableNodeExe();
   const portableRuntimeDir = path.join(portableStaging, 'runtime');
   await fs.mkdir(portableRuntimeDir, { recursive: true });
-  await fs.copyFile(extractedNodeExe, path.join(portableRuntimeDir, 'node.exe'));
+  await fs.copyFile(cachedNodeExe, path.join(portableRuntimeDir, 'node.exe'));
 
   console.log('[INFO] Instalando dependencias limpias (npm ci --omit=dev) para version portable...');
   if (process.platform === 'win32') {
