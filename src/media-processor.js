@@ -3,12 +3,14 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import ffmpegPath from 'ffmpeg-static';
+import { getWebpDurationMs, injectWebpExif } from './webp-exif.js';
 
 const execFileAsync = promisify(execFile);
 
 export const ANIMATED_LIMIT_BYTES = 500 * 1024;
 export const STATIC_LIMIT_BYTES = 100 * 1024;
-export const AUDIO_SAFE_LIMIT_BYTES = 64 * 1024;
+export const AUDIO_SAFE_LIMIT_BYTES = 512 * 1024;
+const EXIF_RESERVE_BYTES = 1024;
 
 function clamp(val, min, max, fallback) {
   const num = Number(val);
@@ -82,15 +84,20 @@ export async function probeMedia(filePath) {
 }
 
 /**
- * Extracts and normalizes audio to a clean WhatsApp-compatible Ogg/Opus mono stream
- * with zeroed PTS timestamps and stripped container metadata.
+ * Extracts and normalizes audio to a clean WhatsApp-compatible Ogg/Opus 48 kHz mono stream
+ * with zeroed PTS timestamps, subtle edge fades, and stripped container metadata.
  */
 async function encodeNormalizedOpusAudio(
   inputPath,
   audioPath,
-  { startSec, durationSec, audioBitrateKbps, audioVolume, autoFitLimit }
+  { startSec, durationSec, audioBitrateKbps, audioVolume, autoFitLimit, padToExactDuration = false }
 ) {
   let bitrate = audioBitrateKbps;
+  const exactDurStr = durationSec.toFixed(3);
+  const fadeOutDur = Math.min(0.08, Math.max(0.02, durationSec * 0.15));
+  const fadeOutStart = Math.max(0.02, durationSec - fadeOutDur).toFixed(3);
+  const fadeInDur = Math.min(0.02, durationSec * 0.1).toFixed(3);
+  const padFilter = padToExactDuration ? `,apad=whole_dur=${exactDurStr}` : '';
 
   const encode = async (targetBitrate) => {
     await runFfmpeg([
@@ -100,7 +107,7 @@ async function encodeNormalizedOpusAudio(
       '-i',
       inputPath,
       '-t',
-      String(durationSec),
+      exactDurStr,
       '-map',
       '0:a:0',
       '-vn',
@@ -111,15 +118,15 @@ async function encodeNormalizedOpusAudio(
       '-map_chapters',
       '-1',
       '-af',
-      `aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS,volume=${audioVolume}`,
+      `aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS${padFilter},afade=t=in:d=${fadeInDur},afade=t=out:st=${fadeOutStart}:d=${fadeOutDur.toFixed(3)},volume=${audioVolume}`,
       '-c:a',
       'libopus',
       '-application',
-      'voip',
+      'audio',
       '-vbr',
       'on',
       '-ar',
-      '24000',
+      '48000',
       '-ac',
       '1',
       '-b:a',
@@ -192,7 +199,7 @@ export async function processVideoToSoundSticker(inputPath, outputDir, options =
   const fitMode = options.fitMode === 'contain' ? 'contain' : 'cover';
   let fps = Math.round(clamp(options.fps, 5, 24, 12));
   let webpQuality = Math.round(clamp(options.webpQuality, 10, 95, 55));
-  const audioBitrateKbps = Math.round(clamp(options.audioBitrateKbps, 12, 96, 24));
+  const audioBitrateKbps = Math.round(clamp(options.audioBitrateKbps, 12, 96, 32));
   const audioVolume = clamp(options.audioVolume, 0.2, 2.0, 1.0);
   const autoFitLimit = parseBool(options.autoFitLimit, false);
   const muteVideoAudio = parseBool(options.muteVideoAudio, false);
@@ -243,14 +250,20 @@ export async function processVideoToSoundSticker(inputPath, outputDir, options =
   };
 
   let webpSizeBytes = await encodeAnimatedWebp(fps, webpQuality);
+  const animatedTargetBytes = ANIMATED_LIMIT_BYTES - EXIF_RESERVE_BYTES;
 
-  if (autoFitLimit && webpSizeBytes >= ANIMATED_LIMIT_BYTES) {
-    for (let attempt = 0; attempt < 4 && webpSizeBytes >= ANIMATED_LIMIT_BYTES; attempt++) {
+  if (autoFitLimit && webpSizeBytes >= animatedTargetBytes) {
+    for (let attempt = 0; attempt < 4 && webpSizeBytes >= animatedTargetBytes; attempt++) {
       webpQuality = Math.max(15, webpQuality - 15);
       fps = Math.max(6, fps - 2);
       webpSizeBytes = await encodeAnimatedWebp(fps, webpQuality);
     }
   }
+
+  const rawWebp = await fs.readFile(webpPath);
+  const webpDurationMs = getWebpDurationMs(rawWebp);
+  const syncedVideoDurationSec =
+    webpDurationMs > 0 ? Number((webpDurationMs / 1000).toFixed(3)) : durationSec;
 
   let audioResult = null;
   let audioSource = 'none';
@@ -263,8 +276,8 @@ export async function processVideoToSoundSticker(inputPath, outputDir, options =
     const customTrim = resolveTrimSegment(
       customProbe.durationSec,
       options.audioStartSec,
-      options.audioDurationSec ?? durationSec,
-      durationSec,
+      options.audioDurationSec ?? syncedVideoDurationSec,
+      syncedVideoDurationSec,
       'audio'
     );
     audioResult = await encodeNormalizedOpusAudio(customAudioPath, audioPath, {
@@ -278,13 +291,23 @@ export async function processVideoToSoundSticker(inputPath, outputDir, options =
   } else if (probe.hasAudio && !muteVideoAudio) {
     audioResult = await encodeNormalizedOpusAudio(inputPath, audioPath, {
       startSec,
-      durationSec,
+      durationSec: syncedVideoDurationSec,
       audioBitrateKbps,
       audioVolume,
       autoFitLimit,
+      padToExactDuration: true,
     });
     audioSource = 'video';
   }
+
+  const audioBuffer = audioResult ? await fs.readFile(audioPath) : null;
+  const webpWithExif = injectWebpExif(rawWebp, {
+    packName: options.packName,
+    packPublisher: options.packPublisher,
+    audioBuffer,
+  });
+  await fs.writeFile(webpPath, webpWithExif);
+  webpSizeBytes = webpWithExif.length;
 
   return {
     webpPath,
@@ -314,7 +337,7 @@ export async function processImageAudioToSoundSticker(imagePath, audioSourcePath
 
   const fitMode = options.fitMode === 'cover' ? 'cover' : 'contain';
   let webpQuality = Math.round(clamp(options.webpQuality, 10, 95, 75));
-  const audioBitrateKbps = Math.round(clamp(options.audioBitrateKbps, 12, 96, 24));
+  const audioBitrateKbps = Math.round(clamp(options.audioBitrateKbps, 12, 96, 32));
   const audioVolume = clamp(options.audioVolume, 0.2, 2.0, 1.0);
   const autoFitLimit = parseBool(options.autoFitLimit, false);
 
@@ -350,9 +373,10 @@ export async function processImageAudioToSoundSticker(imagePath, audioSourcePath
   };
 
   let webpSizeBytes = await encodeStaticWebp(webpQuality);
+  const staticTargetBytes = STATIC_LIMIT_BYTES - EXIF_RESERVE_BYTES;
 
-  if (autoFitLimit && webpSizeBytes >= STATIC_LIMIT_BYTES) {
-    for (let attempt = 0; attempt < 4 && webpSizeBytes >= STATIC_LIMIT_BYTES; attempt++) {
+  if (autoFitLimit && webpSizeBytes >= staticTargetBytes) {
+    for (let attempt = 0; attempt < 4 && webpSizeBytes >= staticTargetBytes; attempt++) {
       webpQuality = Math.max(15, webpQuality - 15);
       webpSizeBytes = await encodeStaticWebp(webpQuality);
     }
@@ -379,6 +403,16 @@ export async function processImageAudioToSoundSticker(imagePath, audioSourcePath
       autoFitLimit,
     });
   }
+
+  const audioBuffer = audioResult ? await fs.readFile(audioPath) : null;
+  const rawWebp = await fs.readFile(webpPath);
+  const webpWithExif = injectWebpExif(rawWebp, {
+    packName: options.packName,
+    packPublisher: options.packPublisher,
+    audioBuffer,
+  });
+  await fs.writeFile(webpPath, webpWithExif);
+  webpSizeBytes = webpWithExif.length;
 
   return {
     webpPath,

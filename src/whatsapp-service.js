@@ -1,9 +1,11 @@
+import { createCipheriv, createHash, createHmac } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion,
+  getMediaKeys,
   jidNormalizedUser,
   prepareWAMessageMedia,
   useMultiFileAuthState,
@@ -15,8 +17,39 @@ import {
   buildSoundStickerMessage,
   patchWAProtoForSoundStickers,
 } from './sound-sticker-proto.js';
+import { injectWebpExif } from './webp-exif.js';
 
 patchWAProtoForSoundStickers();
+
+const SIDECAR_CHUNK_BYTES = 64 * 1024;
+
+/**
+ * Computes WhatsApp's streamingSidecar (10-byte HMAC-SHA256 per 64 KB encrypted chunk)
+ * for an uploaded audio buffer so WhatsApp Web can stream and play the sound sticker.
+ */
+export async function createAudioStreamingSidecar(audioBuffer, mediaKey, fileEncSha256) {
+  if (!audioBuffer || !mediaKey) return null;
+  const { iv, cipherKey, macKey } = await getMediaKeys(mediaKey, 'audio');
+  const cipher = createCipheriv('aes-256-cbc', cipherKey, iv);
+  const enc = Buffer.concat([cipher.update(audioBuffer), cipher.final()]);
+  const mac = createHmac('sha256', macKey).update(iv).update(enc).digest().subarray(0, 10);
+  const encrypted = Buffer.concat([enc, mac]);
+
+  if (fileEncSha256) {
+    const computedEncHash = createHash('sha256').update(encrypted).digest();
+    if (!computedEncHash.equals(Buffer.from(fileEncSha256))) {
+      return null;
+    }
+  }
+
+  const parts = [];
+  for (let start = 0; start < encrypted.length; start += SIDECAR_CHUNK_BYTES) {
+    const prev = start === 0 ? iv : encrypted.subarray(start - 16, start);
+    const chunk = encrypted.subarray(start, start + SIDECAR_CHUNK_BYTES);
+    parts.push(createHmac('sha256', macKey).update(prev).update(chunk).digest().subarray(0, 10));
+  }
+  return Buffer.concat(parts);
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -174,15 +207,24 @@ class WhatsAppService {
     return `${digits}@s.whatsapp.net`;
   }
 
-  async sendSoundSticker({ recipient, webpPath, audioPath, isAnimated, seconds }) {
+  async sendSoundSticker({ recipient, webpPath, audioPath, isAnimated, seconds, packName, packPublisher }) {
     if (!this.sock || this.state.status !== 'open') {
       throw new Error('WhatsApp no está conectado. Escanea el QR primero.');
     }
 
     const targetJid = this.resolveTargetJid(recipient);
-    const webpBuffer = await fs.readFile(webpPath);
+    let webpBuffer = await fs.readFile(webpPath);
+    const audioBuffer = audioPath ? await fs.readFile(audioPath) : null;
 
-    if (!audioPath) {
+    if (packName !== undefined || packPublisher !== undefined) {
+      webpBuffer = injectWebpExif(webpBuffer, {
+        packName,
+        packPublisher,
+        audioBuffer,
+      });
+    }
+
+    if (!audioBuffer) {
       const stickerMedia = await prepareWAMessageMedia(
         { sticker: webpBuffer, isAnimated: Boolean(isAnimated) },
         { upload: this.sock.waUploadToServer }
@@ -200,8 +242,7 @@ class WhatsAppService {
       return { messageId, targetJid };
     }
 
-    const audioBuffer = await fs.readFile(audioPath);
-    const roundedSeconds = Math.max(1, Math.round(Number(seconds) || 2));
+    const roundedSeconds = Math.max(1, Math.ceil(Number(seconds) || 2));
 
     const [stickerMedia, audioMedia] = await Promise.all([
       prepareWAMessageMedia(
@@ -219,10 +260,22 @@ class WhatsAppService {
       ),
     ]);
 
+    const audioMsg = audioMedia.audioMessage;
+    if (audioMsg?.mediaKey) {
+      const sidecar = await createAudioStreamingSidecar(
+        audioBuffer,
+        audioMsg.mediaKey,
+        audioMsg.fileEncSha256
+      );
+      if (sidecar) {
+        audioMsg.streamingSidecar = sidecar;
+      }
+    }
+
     const payload = buildSoundStickerMessage(
       stickerMedia.stickerMessage,
-      audioMedia.audioMessage,
-      { isAnimated: Boolean(isAnimated), wrapped: false }
+      audioMsg,
+      { isAnimated: Boolean(isAnimated), wrapped: true }
     );
 
     const messageId = await this.sock.relayMessage(targetJid, payload, {});

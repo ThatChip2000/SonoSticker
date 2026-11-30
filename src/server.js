@@ -139,6 +139,8 @@ export function createApp() {
           audioStartSec: req.body.audioStartSec,
           audioDurationSec: req.body.audioDurationSec,
           muteVideoAudio: req.body.muteVideoAudio,
+          packName: req.body.packName,
+          packPublisher: req.body.packPublisher,
         });
 
         previews.set(id, {
@@ -193,6 +195,8 @@ export function createApp() {
             audioBitrateKbps: req.body.audioBitrateKbps,
             audioVolume: req.body.audioVolume,
             autoFitLimit: req.body.autoFitLimit,
+            packName: req.body.packName,
+            packPublisher: req.body.packPublisher,
           }
         );
 
@@ -245,7 +249,7 @@ export function createApp() {
 
   app.post('/api/send', async (req, res, next) => {
     try {
-      const { previewId, recipient } = req.body || {};
+      const { previewId, recipient, packName, packPublisher } = req.body || {};
       const entry = previews.get(previewId);
       if (!entry) {
         return res.status(404).json({
@@ -259,6 +263,8 @@ export function createApp() {
         audioPath: entry.audioPath,
         isAnimated: entry.isAnimated,
         seconds: entry.durationSec,
+        packName,
+        packPublisher,
       });
 
       return res.json({ ok: true, ...result });

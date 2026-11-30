@@ -20,6 +20,7 @@ const PRODUCTION_SRC_FILES = [
   'src/media-processor.js',
   'src/whatsapp-service.js',
   'src/sound-sticker-proto.js',
+  'src/webp-exif.js',
 ];
 
 const PORTABLE_LAUNCHER_BAT = [

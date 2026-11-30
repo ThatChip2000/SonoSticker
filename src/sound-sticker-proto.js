@@ -4,7 +4,42 @@ import protobuf from 'protobufjs/minimal.js';
 const { Reader } = protobuf;
 
 const PATCH_FLAG = Symbol.for('wsp.soundStickerProtoPatched');
+export const SOUND_STICKER_WRAPPER = Symbol.for('wsp.soundStickerWrapperBytes');
 let activeWireCapture = null;
+
+function encodeVarint(value) {
+  const bytes = [];
+  let v = value;
+  do {
+    let byte = v & 0x7f;
+    v >>>= 7;
+    if (v !== 0) byte |= 0x80;
+    bytes.push(byte);
+  } while (v !== 0);
+  return Buffer.from(bytes);
+}
+
+function encodeLengthDelimitedField(fieldNumber, payload) {
+  return Buffer.concat([
+    encodeVarint((fieldNumber << 3) | 2),
+    encodeVarint(payload.length),
+    payload,
+  ]);
+}
+
+/**
+ * Encodes the inner FutureProofMessage payload for Message.audioStickerMessage (tag 134):
+ *   FutureProofMessage { message (1): Message { stickerMessage (26): StickerMessage { ..., audioMessage (26) } } }
+ */
+export function buildAudioStickerWrapperBytes(stickerMessage, audioMessage) {
+  const { audioMessage: _ignored, ...cleanSticker } = stickerMessage;
+  const stickerBytes = Buffer.concat([
+    Buffer.from(proto.Message.StickerMessage.encode(cleanSticker).finish()),
+    encodeLengthDelimitedField(26, Buffer.from(proto.Message.AudioMessage.encode(audioMessage).finish())),
+  ]);
+  const innerMessageBytes = encodeLengthDelimitedField(26, stickerBytes);
+  return encodeLengthDelimitedField(1, innerMessageBytes);
+}
 
 function isPrintableAscii(buf) {
   if (!buf || buf.length === 0) return false;
@@ -131,6 +166,16 @@ export function patchWAProtoForSoundStickers({ onWireCapture } = {}) {
   };
 
   Message.encode = function encodeWithAudioSticker(m, w) {
+    const wrapperBytes = m?.[SOUND_STICKER_WRAPPER];
+    if (wrapperBytes) {
+      // Keep `stickerMessage` on the JS object so Baileys sets <enc mediatype="sticker">,
+      // but replace it on the wire with field 134 (audioStickerMessage).
+      const { stickerMessage: _visibleOnlyToBaileys, ...rest } = m;
+      w = origMessageEncode(rest, w);
+      // Field 134, wireType 2 => (134 << 3) | 2 = 1074
+      w.uint32(1074).bytes(wrapperBytes);
+      return w;
+    }
     w = origMessageEncode(m, w);
     if (!hasNativeAudioSticker && m?.audioStickerMessage != null && Object.hasOwnProperty.call(m, 'audioStickerMessage')) {
       // Field 134, wireType 2 => (134 << 3) | 2 = 1074
@@ -256,12 +301,10 @@ export function buildSoundStickerMessage(
   };
 
   if (wrapped) {
+    const wrapperBytes = buildAudioStickerWrapperBytes(stickerMessage, audioMessage);
     return {
-      audioStickerMessage: {
-        message: {
-          stickerMessage,
-        },
-      },
+      stickerMessage,
+      [SOUND_STICKER_WRAPPER]: wrapperBytes,
     };
   }
 

@@ -10,8 +10,8 @@ Puedes descargar cualquiera de las dos versiones en la sección de [Releases](ht
 
 | Versión | Qué incluye | Cómo se usa | Ideal si... |
 | :--- | :--- | :--- | :--- |
-| **Portable** (`SonoSticker-v1.1.2-Windows-Portable.zip`) | Código + `node.exe` portable + `node_modules` + `ffmpeg.exe` (~85 MB) | Descomprimir y hacer doble clic en `Abrir SonoSticker.bat` | No quieres instalar Node.js ni nada en Windows, ni usar permisos de Administrador |
-| **Ligera / No portable** (`SonoSticker-v1.1.2-Windows-Ligero.zip` o clonar el repo) | Solo el código fuente (~60 KB) | Doble clic en `Abrir SonoSticker.bat` (pregunta si deseas instalar Node.js LTS si falta e instala dependencias la primera vez) | Ya tienes Node.js 20+ o prefieres la descarga mínima |
+| **Portable** (`SonoSticker-v1.2.0-Windows-Portable.zip`) | Código + `node.exe` portable + `node_modules` + `ffmpeg.exe` (~85 MB) | Descomprimir y hacer doble clic en `Abrir SonoSticker.bat` | No quieres instalar Node.js ni nada en Windows, ni usar permisos de Administrador |
+| **Ligera / No portable** (`SonoSticker-v1.2.0-Windows-Ligero.zip` o clonar el repo) | Solo el código fuente (~60 KB) | Doble clic en `Abrir SonoSticker.bat` (pregunta si deseas instalar Node.js LTS si falta e instala dependencias la primera vez) | Ya tienes Node.js 20+ o prefieres la descarga mínima |
 
 ---
 
@@ -24,6 +24,9 @@ Puedes descargar cualquiera de las dos versiones en la sección de [Releases](ht
 - **Imagen estática + Audio (hasta 10 s / `< 100 KB`):**
   - Combina una imagen (`.png` con transparencia, `.jpg`, `.webp`) con cualquier archivo de audio (`.mp3`, `.wav`, `.ogg`, `.m4a`) o video para extraerle solo el sonido; si no agregas audio, genera un sticker estático normal.
   - Recorta el fragmento exacto, previsualiza el sticker real en una burbuja de WhatsApp y escucha el `.ogg` antes de enviarlo.
+- **Firma del sticker y compatibilidad Web:**
+  - Personaliza opcionalmente el **Nombre del pack** y **Autor / Firma** incrustados en el EXIF del `.webp` (junto con `sound-sha256`).
+  - Codifica audio Opus a **48 kHz** con duración sincronizada al `.webp` y envío nativo (`audioStickerMessage` tag `134` + `streamingSidecar`) compatible con WhatsApp Web, Android e iOS.
 - **Envío directo al chat:**
   - Envíalo a tu propio chat (*"Tú"*) para guardarlo en favoritos o a otro número, y descarga el `.webp` y `.ogg` si los quieres conservar.
 
@@ -32,12 +35,12 @@ Puedes descargar cualquiera de las dos versiones en la sección de [Releases](ht
 ## Inicio rápido
 
 ### Windows (Versión Portable)
-1. Descarga `SonoSticker-v1.1.2-Windows-Portable.zip` desde [Releases](https://github.com/ThatChip2000/SonoSticker/releases/latest) y descomprime la carpeta.
+1. Descarga `SonoSticker-v1.2.0-Windows-Portable.zip` desde [Releases](https://github.com/ThatChip2000/SonoSticker/releases/latest) y descomprime la carpeta.
 2. Haz doble clic en **`Abrir SonoSticker.bat`**.
 3. Se abrirá `http://localhost:3000` automáticamente sin instalar nada en tu PC.
 
 ### Windows (Versión Ligera / No portable)
-1. Descarga `SonoSticker-v1.1.2-Windows-Ligero.zip` (o clona este repositorio).
+1. Descarga `SonoSticker-v1.2.0-Windows-Ligero.zip` (o clona este repositorio).
 2. Haz doble clic en **`Abrir SonoSticker.bat`**.
 3. Si no tienes Node.js 20+, te preguntará (`S/N`) si deseas instalar Node.js LTS automáticamente; la primera vez descargará las dependencias (`npm install`) y abrirá `http://localhost:3000`.
 
@@ -73,4 +76,4 @@ npm start
 
 ## Aviso
 
-Este proyecto utiliza `@whiskeysockets/baileys` (implementación no oficial de WhatsApp Web) con un parche en tiempo de ejecución para el campo `StickerMessage.audioMessage`. Úsalo bajo tu propia responsabilidad y de forma moderada/personal para evitar restricciones en tu cuenta.
+Este proyecto utiliza `@whiskeysockets/baileys` (implementación no oficial de WhatsApp Web) con un parche en tiempo de ejecución para `audioStickerMessage` (tag `134`) y `StickerMessage.audioMessage` (tag `26`), además de inyección EXIF (`0x5741`) y `streamingSidecar`. Úsalo bajo tu propia responsabilidad y de forma moderada/personal para evitar restricciones en tu cuenta.

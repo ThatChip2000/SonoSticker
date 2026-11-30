@@ -397,6 +397,8 @@ function setupVideoTab() {
       formData.append('audioVolume', String(Number($('videoVolumeRange').value) / 100));
       formData.append('autoFitLimit', String($('videoAutoFit').checked));
       formData.append('muteVideoAudio', String($('videoMuteOriginal').checked));
+      formData.append('packName', $('packNameInput')?.value.trim() || '');
+      formData.append('packPublisher', $('packPublisherInput')?.value.trim() || '');
       if (state.videoCustomAudioFile) {
         formData.append('audio', state.videoCustomAudioFile);
         formData.append('audioStartSec', customAudioStartNum.value);
@@ -524,6 +526,8 @@ function setupImageAudioTab() {
       formData.append('fitMode', fitSelect.value);
       formData.append('webpQuality', $('staticQualityRange').value);
       formData.append('autoFitLimit', String($('staticAutoFit').checked));
+      formData.append('packName', $('packNameInput')?.value.trim() || '');
+      formData.append('packPublisher', $('packPublisherInput')?.value.trim() || '');
 
       const res = await fetch('/api/preview/image-audio', { method: 'POST', body: formData });
       const data = await parseJsonResponse(res, 'No se pudo procesar la imagen.');
@@ -628,6 +632,25 @@ function setupOutputControls() {
   genAudio.addEventListener('pause', () => speakerBtn.classList.remove('playing'));
   genAudio.addEventListener('ended', () => speakerBtn.classList.remove('playing'));
 
+  const packNameInput = $('packNameInput');
+  const packPublisherInput = $('packPublisherInput');
+  try {
+    if (packNameInput) {
+      packNameInput.value = localStorage.getItem('sonosticker.packName') || '';
+      packNameInput.addEventListener('input', () => {
+        localStorage.setItem('sonosticker.packName', packNameInput.value);
+      });
+    }
+    if (packPublisherInput) {
+      packPublisherInput.value = localStorage.getItem('sonosticker.packPublisher') || '';
+      packPublisherInput.addEventListener('input', () => {
+        localStorage.setItem('sonosticker.packPublisher', packPublisherInput.value);
+      });
+    }
+  } catch {
+    // Ignore storage access errors in restricted browser contexts.
+  }
+
   for (const radio of document.querySelectorAll('input[name="recipientMode"]')) {
     radio.addEventListener('change', () => {
       $('customRecipientWrap').classList.toggle('hidden', radio.value !== 'custom' || !radio.checked);
@@ -656,6 +679,8 @@ function setupOutputControls() {
         body: JSON.stringify({
           previewId: state.currentPreview.id,
           recipient,
+          packName: $('packNameInput')?.value.trim() || '',
+          packPublisher: $('packPublisherInput')?.value.trim() || '',
         }),
       });
       const data = await parseJsonResponse(res, 'No se pudo enviar el sticker.');

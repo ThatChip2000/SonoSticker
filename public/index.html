@@ -200,13 +200,12 @@
               </div>
 
               <div class="field-group">
-                <label for="videoAudioBitrate">Calidad Audio Opus</label>
+                <label for="videoAudioBitrate">Calidad Audio Opus (48 kHz)</label>
                 <select id="videoAudioBitrate">
-                  <option value="12">12 kbps (ultraligero)</option>
                   <option value="16">16 kbps (ligero)</option>
-                  <option value="24" selected>24 kbps (recomendado)</option>
-                  <option value="32">32 kbps (alta)</option>
-                  <option value="48">48 kbps (muy alta)</option>
+                  <option value="24">24 kbps (estándar)</option>
+                  <option value="32" selected>32 kbps (recomendado)</option>
+                  <option value="48">48 kbps (alta)</option>
                   <option value="64">64 kbps (máxima)</option>
                 </select>
               </div>
@@ -338,13 +337,12 @@
             </div>
 
             <div class="field-group">
-              <label for="staticAudioBitrate">Bitrate Audio Opus</label>
+              <label for="staticAudioBitrate">Bitrate Audio Opus (48 kHz)</label>
               <select id="staticAudioBitrate">
-                <option value="12">12 kbps (ultraligero)</option>
                 <option value="16">16 kbps (ligero)</option>
-                <option value="24" selected>24 kbps (recomendado)</option>
-                <option value="32">32 kbps (alta)</option>
-                <option value="48">48 kbps (muy alta)</option>
+                <option value="24">24 kbps (estándar)</option>
+                <option value="32" selected>32 kbps (recomendado)</option>
+                <option value="48">48 kbps (alta)</option>
                 <option value="64">64 kbps (máxima)</option>
               </select>
             </div>
@@ -414,6 +412,30 @@
         </div>
 
         <div class="send-box">
+          <h3>Firma del sticker (opcional)</h3>
+          <div class="dual-dropzones">
+            <div class="field-group">
+              <label for="packNameInput">Nombre del pack</label>
+              <input
+                id="packNameInput"
+                type="text"
+                maxlength="64"
+                placeholder="SonoSticker"
+                autocomplete="off"
+              />
+            </div>
+            <div class="field-group">
+              <label for="packPublisherInput">Autor / Firma</label>
+              <input
+                id="packPublisherInput"
+                type="text"
+                maxlength="64"
+                placeholder="SonoSticker"
+                autocomplete="off"
+              />
+            </div>
+          </div>
+
           <h3>Destino</h3>
           <div class="radio-group">
             <label class="radio-pill">
