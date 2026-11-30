@@ -2,6 +2,8 @@
 
 App web local para crear, recortar, comprimir y enviar **Stickers con Audio (Sound Stickers)** nativos de WhatsApp directamente desde tu PC.
 
+![Vista previa de SonoSticker](docs/preview.png)
+
 ---
 
 ## Descarga (Releases)
