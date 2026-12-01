@@ -226,11 +226,12 @@ function assertZipClean(zipPath) {
   );
 
   const lines = out.split(/\r?\n/).filter(Boolean);
-  const bad = lines.filter((line) =>
-    /(^|\/)(auth_info|captured-sticker\.json|tmp-uploads|tmp-previews|test-assets|scripts|\.release-cache|\.git)(\/|$)|(^|\/)src\/poc\.js$/i.test(
+  const bad = lines.filter((raw) => {
+    const line = raw.replace(/\\/g, '/');
+    return /^[^/]+\/(auth_info|captured-sticker\.json|tmp-uploads|tmp-previews|test-assets|scripts|\.release-cache|\.git)(\/|$)|^[^/]+\/src\/poc\.js$/i.test(
       line
-    )
-  );
+    );
+  });
   assert.equal(bad.length, 0, `Archivos no permitidos detectados en ${zipPath}: ${bad.join(', ')}`);
   console.log(`[OK] ZIP verificado (${lines.length} entradas): ${zipPath}`);
 }
@@ -243,12 +244,13 @@ async function smokeTestPortable(portableDir) {
   await fs.access(ffmpegExe);
   await assertPortableLauncherClean(portableDir);
 
-  execFileSync(
-    runtimeNode,
-    [
-      '--input-type=module',
-      '-e',
-      `
+  try {
+    execFileSync(
+      runtimeNode,
+      [
+        '--input-type=module',
+        '-e',
+        `
 import assert from 'node:assert/strict';
 import { createApp } from './src/server.js';
 const app = createApp();
@@ -266,13 +268,17 @@ try {
   server.close();
 }
 `,
-    ],
-    {
-      cwd: portableDir,
-      env: { ...process.env, SKIP_WHATSAPP: '1', NO_OPEN: '1' },
-      stdio: 'inherit',
-    }
-  );
+      ],
+      {
+        cwd: portableDir,
+        env: { ...process.env, SKIP_WHATSAPP: '1', NO_OPEN: '1' },
+        stdio: 'inherit',
+      }
+    );
+  } finally {
+    await fs.rm(path.join(portableDir, 'tmp-uploads'), { recursive: true, force: true }).catch(() => {});
+    await fs.rm(path.join(portableDir, 'tmp-previews'), { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 async function main() {

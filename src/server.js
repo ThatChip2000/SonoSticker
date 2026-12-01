@@ -100,7 +100,7 @@ export function createApp() {
       if (process.env.SKIP_WHATSAPP === '1') {
         return res.json({ status: 'disconnected', skipped: true });
       }
-      await whatsappService.start();
+      await whatsappService.start({ resetError: true, resetBackoff: true });
       return res.json(whatsappService.getStatus());
     } catch (err) {
       return next(err);

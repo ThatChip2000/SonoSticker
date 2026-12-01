@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   getMediaKeys,
   jidNormalizedUser,
   prepareWAMessageMedia,
@@ -55,12 +56,38 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const authDir = path.join(rootDir, 'auth_info');
 
+const WA_VERSION_FETCH_TIMEOUT_MS = 8000;
+const RECONNECT_BASE_DELAY_MS = 2000;
+const RECONNECT_MAX_DELAY_MS = 30000;
+
+/**
+ * Resolves the latest live WhatsApp Web client revision with fallback to Baileys' bundled default.
+ */
+export async function resolveWaVersion() {
+  try {
+    const waWeb = await fetchLatestWaWebVersion({
+      signal: AbortSignal.timeout(WA_VERSION_FETCH_TIMEOUT_MS),
+    });
+    if (waWeb?.isLatest && Array.isArray(waWeb.version)) {
+      return { version: waWeb.version, source: 'wa-web' };
+    }
+  } catch {
+    // Fall back to Baileys' repository version if WhatsApp Web is unreachable.
+  }
+
+  const fallback = await fetchLatestBaileysVersion({
+    signal: AbortSignal.timeout(WA_VERSION_FETCH_TIMEOUT_MS),
+  });
+  return { version: fallback.version, source: 'baileys-fallback' };
+}
+
 class WhatsAppService {
   constructor() {
     this.sock = null;
     this.starting = false;
     this.manualLogout = false;
     this.reconnectTimer = null;
+    this.reconnectAttempts = 0;
     this.sessionToken = 0;
     this.state = {
       status: 'disconnected',
@@ -79,7 +106,24 @@ class WhatsAppService {
     };
   }
 
-  async start() {
+  scheduleReconnect(delayMs) {
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = setTimeout(() => {
+      this.start().catch((err) => {
+        this.state.lastError = err.message;
+      });
+    }, delayMs);
+  }
+
+  async start({ resetError = false, resetBackoff = false } = {}) {
+    if (resetBackoff) {
+      this.reconnectAttempts = 0;
+      clearTimeout(this.reconnectTimer);
+    }
+    if (resetError) {
+      this.state.lastError = null;
+    }
+
     if (this.starting || this.state.status === 'open') {
       return;
     }
@@ -87,11 +131,11 @@ class WhatsAppService {
     this.starting = true;
     this.manualLogout = false;
     this.state.status = 'connecting';
-    this.state.lastError = null;
 
     try {
       const { state, saveCreds } = await useMultiFileAuthState(authDir);
-      const { version } = await fetchLatestBaileysVersion();
+      const { version, source } = await resolveWaVersion();
+      console.log(`[WA] Usando versión WA Web ${version.join('.')} (${source})`);
 
       if (token !== this.sessionToken || this.manualLogout) {
         return;
@@ -111,6 +155,8 @@ class WhatsAppService {
         if (this.sock !== sock) return;
 
         if (qr) {
+          this.reconnectAttempts = 0;
+          this.state.lastError = null;
           try {
             this.state.qrDataUrl = await QRCode.toDataURL(qr, { width: 280, margin: 2 });
             this.state.status = 'qr';
@@ -121,6 +167,7 @@ class WhatsAppService {
         }
 
         if (connection === 'open') {
+          this.reconnectAttempts = 0;
           const phoneJid = sock.user?.id ? jidNormalizedUser(sock.user.id) : null;
           const lidJid = sock.user?.lid ? jidNormalizedUser(sock.user.lid) : null;
           this.state.status = 'open';
@@ -140,23 +187,28 @@ class WhatsAppService {
             lastDisconnect?.error instanceof Boom
               ? lastDisconnect.error.output?.statusCode
               : undefined;
+          const errorMessage = lastDisconnect?.error?.message || '';
           const isLoggedOut = statusCode === DisconnectReason.loggedOut;
+          const isBadSession = statusCode === DisconnectReason.badSession;
+          const isRestartRequired = statusCode === DisconnectReason.restartRequired;
+
+          console.warn(
+            `[WA] Conexión cerrada (código: ${statusCode ?? 'desconocido'}${errorMessage ? `, ${errorMessage}` : ''})`
+          );
 
           this.sock = null;
           this.state.status = 'disconnected';
           this.state.qrDataUrl = null;
 
-          if (isLoggedOut) {
+          if (isLoggedOut || isBadSession) {
             this.state.user = null;
+            this.reconnectAttempts = 0;
             await fs.rm(authDir, { recursive: true, force: true }).catch(() => {});
             if (!this.manualLogout) {
-              this.state.lastError = 'Sesión cerrada desde el teléfono. Generando nuevo QR...';
-              clearTimeout(this.reconnectTimer);
-              this.reconnectTimer = setTimeout(() => {
-                this.start().catch((err) => {
-                  this.state.lastError = err.message;
-                });
-              }, 1500);
+              this.state.lastError = isLoggedOut
+                ? 'Sesión cerrada desde el teléfono. Generando nuevo QR...'
+                : 'Sesión local dañada (500). Limpiando credenciales y generando nuevo QR...';
+              this.scheduleReconnect(1500);
             } else {
               this.state.lastError = 'Sesión cerrada.';
             }
@@ -164,13 +216,23 @@ class WhatsAppService {
           }
 
           if (!this.manualLogout) {
-            this.state.lastError = `Conexión cerrada (${statusCode ?? 'desconocido'}). Reconectando...`;
-            clearTimeout(this.reconnectTimer);
-            this.reconnectTimer = setTimeout(() => {
-              this.start().catch((err) => {
-                this.state.lastError = err.message;
-              });
-            }, 2000);
+            if (isRestartRequired) {
+              this.state.lastError = 'Reiniciando conexión tras vinculación...';
+              this.scheduleReconnect(1000);
+              return;
+            }
+
+            this.reconnectAttempts += 1;
+            const delayMs = Math.min(
+              RECONNECT_MAX_DELAY_MS,
+              RECONNECT_BASE_DELAY_MS * Math.pow(2, this.reconnectAttempts - 1)
+            );
+            const delaySec = Math.round(delayMs / 1000);
+            this.state.lastError =
+              statusCode === 405
+                ? `WhatsApp rechazó la conexión (405). Reintentando en ${delaySec} s... Si persiste, prueba "Reiniciar sesión".`
+                : `Conexión cerrada (${statusCode ?? 'desconocido'}). Reintentando en ${delaySec} s...`;
+            this.scheduleReconnect(delayMs);
           }
         }
       });
@@ -286,6 +348,7 @@ class WhatsAppService {
     this.manualLogout = true;
     this.sessionToken++;
     this.starting = false;
+    this.reconnectAttempts = 0;
     clearTimeout(this.reconnectTimer);
 
     if (this.sock) {
@@ -310,7 +373,7 @@ class WhatsAppService {
       lastError: null,
     };
 
-    await this.start();
+    await this.start({ resetError: true, resetBackoff: true });
     return this.getStatus();
   }
 }

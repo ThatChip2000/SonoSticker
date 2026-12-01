@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   prepareWAMessageMedia,
   useMultiFileAuthState,
 } from '@whiskeysockets/baileys';
@@ -162,10 +163,23 @@ async function sendTestSoundSticker(sock, jid, command, assetPaths, sentByBotIds
   console.log(JSON.stringify(sanitizeForJson(payload), null, 2));
 }
 
+async function resolvePocWaVersion() {
+  try {
+    const waWeb = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(8000) });
+    if (waWeb?.isLatest && Array.isArray(waWeb.version)) {
+      return waWeb.version;
+    }
+  } catch {
+    // Fall back to Baileys' bundled version if WhatsApp Web is unreachable.
+  }
+  const fallback = await fetchLatestBaileysVersion({ signal: AbortSignal.timeout(8000) });
+  return fallback.version;
+}
+
 async function startBot() {
   const assetPaths = assertAssetsExist();
   const { state, saveCreds } = await useMultiFileAuthState(authDir);
-  const { version } = await fetchLatestBaileysVersion();
+  const version = await resolvePocWaVersion();
   const sentByBotIds = new Set();
 
   const sock = makeWASocket({

@@ -711,6 +711,12 @@ async function pollWhatsAppStatus() {
     const reconnectBtn = $('reconnectBtn');
     const logoutBtn = $('logoutBtn');
     const qrModal = $('qrModal');
+    const errorBanner = $('waErrorBanner');
+    const errorText = $('waErrorText');
+
+    const showBanner = !data.skipped && Boolean(data.lastError) && data.status !== 'open';
+    errorBanner.classList.toggle('hidden', !showBanner);
+    errorText.textContent = showBanner ? data.lastError : '';
 
     if (data.status === 'open') {
       const who = data.user?.name ? ` (${data.user.name})` : '';
@@ -747,6 +753,30 @@ async function pollWhatsAppStatus() {
   }
 }
 
+async function requestWhatsAppReconnect() {
+  try {
+    const res = await fetch('/api/whatsapp/reconnect', { method: 'POST' });
+    await parseJsonResponse(res, 'No se pudo reconectar WhatsApp.');
+    await pollWhatsAppStatus();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function requestWhatsAppReset(successMessage) {
+  try {
+    const res = await fetch('/api/whatsapp/logout', { method: 'POST' });
+    await parseJsonResponse(res, 'No se pudo reiniciar la sesión.');
+    showToast(successMessage);
+    await pollWhatsAppStatus();
+    if (state.waStatus?.qrDataUrl) {
+      $('qrModal').classList.remove('hidden');
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
 function setupModalControls() {
   $('openQrBtn').addEventListener('click', () => {
     $('qrModal').classList.remove('hidden');
@@ -758,29 +788,15 @@ function setupModalControls() {
     if (e.target === $('qrModal')) $('qrModal').classList.add('hidden');
   });
 
-  $('reconnectBtn').addEventListener('click', async () => {
-    try {
-      const res = await fetch('/api/whatsapp/reconnect', { method: 'POST' });
-      await parseJsonResponse(res, 'No se pudo reconectar WhatsApp.');
-      await pollWhatsAppStatus();
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
-  });
+  $('reconnectBtn').addEventListener('click', requestWhatsAppReconnect);
+  $('bannerReconnectBtn').addEventListener('click', requestWhatsAppReconnect);
 
-  $('logoutBtn').addEventListener('click', async () => {
-    try {
-      const res = await fetch('/api/whatsapp/logout', { method: 'POST' });
-      await parseJsonResponse(res, 'No se pudo desvincular la sesión.');
-      showToast('Sesión desvinculada. Escanea el nuevo QR.');
-      await pollWhatsAppStatus();
-      if (state.waStatus?.qrDataUrl) {
-        $('qrModal').classList.remove('hidden');
-      }
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
-  });
+  $('logoutBtn').addEventListener('click', () =>
+    requestWhatsAppReset('Sesión desvinculada. Escanea el nuevo QR.')
+  );
+  $('bannerResetSessionBtn').addEventListener('click', () =>
+    requestWhatsAppReset('Sesión reiniciada. Generando nuevo QR...')
+  );
 }
 
 setupTabs();

@@ -132,6 +132,34 @@ body {
   background: #f15c6d;
 }
 
+.wa-error-banner {
+  max-width: 1320px;
+  margin: 1rem auto 0;
+  padding: 0.7rem 1rem;
+  width: calc(100% - 2.5rem);
+  background: rgba(241, 92, 109, 0.1);
+  border: 1px solid rgba(241, 92, 109, 0.45);
+  border-radius: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.wa-error-text {
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: #fda4af;
+}
+
+.wa-error-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
 .studio-layout {
   max-width: 1320px;
   margin: 1.5rem auto;
