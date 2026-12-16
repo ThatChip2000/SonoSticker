@@ -5,6 +5,7 @@ const state = {
   videoIsGif: false,
   videoCustomAudioFile: null,
   imageFile: null,
+  imageIsVideo: false,
   audioFile: null,
   videoObjectUrl: null,
   videoCustomAudioObjectUrl: null,
@@ -205,6 +206,7 @@ function setupTabs() {
       stopSegmentLoop('audio');
       $('videoPlayer').pause();
       $('videoCustomAudioPlayer').pause();
+      $('staticVideoPreview').pause();
       $('audioPlayer').pause();
 
       for (const b of tabBtns) {
@@ -421,6 +423,9 @@ function setupVideoTab() {
 
 function setupImageAudioTab() {
   const imgEl = $('staticImagePreview');
+  const staticVideoEl = $('staticVideoPreview');
+  const frameHintEl = $('staticVideoFrameHint');
+  const frameTimeEl = $('staticVideoFrameTime');
   const imgPlaceholder = $('staticImagePlaceholder');
   const audioEl = $('audioPlayer');
   const fitSelect = $('staticFitMode');
@@ -441,19 +446,47 @@ function setupImageAudioTab() {
   });
 
   const syncFitClass = () => {
-    imgEl.classList.toggle('contain-fit', fitSelect.value === 'contain');
-    imgEl.classList.toggle('cover-fit', fitSelect.value === 'cover');
+    const isContain = fitSelect.value === 'contain';
+    imgEl.classList.toggle('contain-fit', isContain);
+    imgEl.classList.toggle('cover-fit', !isContain);
+    staticVideoEl.classList.toggle('contain-fit', isContain);
+    staticVideoEl.classList.toggle('cover-fit', !isContain);
   };
   fitSelect.addEventListener('change', syncFitClass);
 
+  const syncVideoFrameTime = () => {
+    const current = Number.isFinite(staticVideoEl.currentTime) ? staticVideoEl.currentTime : 0;
+    frameTimeEl.textContent = `${current.toFixed(1)} s`;
+  };
+  staticVideoEl.addEventListener('timeupdate', syncVideoFrameTime);
+  staticVideoEl.addEventListener('seeked', syncVideoFrameTime);
+
   setupDropzone($('imageDropzone'), $('imageFileInput'), (file) => {
+    const isVideo =
+      file.type.startsWith('video/') || /\.(mp4|mov|webm|mkv|avi|m4v)$/i.test(file.name);
     state.imageFile = file;
+    state.imageIsVideo = isVideo;
     $('imageFileName').textContent = `${file.name} (${formatKB(file.size)})`;
     if (state.imageObjectUrl) URL.revokeObjectURL(state.imageObjectUrl);
     state.imageObjectUrl = URL.createObjectURL(file);
-    imgEl.src = state.imageObjectUrl;
-    imgEl.classList.remove('hidden');
+
     imgPlaceholder.classList.add('hidden');
+    if (isVideo) {
+      imgEl.classList.add('hidden');
+      imgEl.removeAttribute('src');
+      staticVideoEl.src = state.imageObjectUrl;
+      staticVideoEl.currentTime = 0;
+      staticVideoEl.classList.remove('hidden');
+      frameHintEl.classList.remove('hidden');
+      frameTimeEl.textContent = '0.0 s';
+    } else {
+      staticVideoEl.pause();
+      staticVideoEl.removeAttribute('src');
+      staticVideoEl.classList.add('hidden');
+      frameHintEl.classList.add('hidden');
+      imgEl.src = state.imageObjectUrl;
+      imgEl.classList.remove('hidden');
+    }
   });
 
   setupDropzone($('audioDropzone'), $('audioFileInput'), (file) => {
@@ -516,6 +549,10 @@ function setupImageAudioTab() {
     try {
       const formData = new FormData();
       formData.append('image', state.imageFile);
+      if (state.imageIsVideo) {
+        const frameSec = Number.isFinite(staticVideoEl.currentTime) ? staticVideoEl.currentTime : 0;
+        formData.append('frameSec', frameSec.toFixed(3));
+      }
       if (state.audioFile) {
         formData.append('audio', state.audioFile);
         formData.append('audioStartSec', startNum.value);

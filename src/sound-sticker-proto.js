@@ -126,6 +126,21 @@ function readRawWireSlice(bytes) {
 }
 
 /**
+ * Checks whether the bundled WAProto schema natively defines Sound Sticker fields.
+ */
+export function hasNativeSoundStickerProto() {
+  const hasNativeStickerAudio = Object.prototype.hasOwnProperty.call(
+    proto.Message.StickerMessage.prototype,
+    'audioMessage'
+  );
+  const hasNativeAudioSticker = Object.prototype.hasOwnProperty.call(
+    proto.Message.prototype,
+    'audioStickerMessage'
+  );
+  return { hasNativeStickerAudio, hasNativeAudioSticker };
+}
+
+/**
  * Patches Baileys' WAProto `Message` and `StickerMessage` encode/decode methods at runtime
  * to support `StickerMessage.audioMessage` (tag 26) and `Message.audioStickerMessage` (tag 134),
  * and captures raw wire tags for inspection. Idempotent.
@@ -137,6 +152,11 @@ export function patchWAProtoForSoundStickers({ onWireCapture } = {}) {
 
   const Message = proto.Message;
   const StickerMessage = proto.Message.StickerMessage;
+  const { hasNativeStickerAudio, hasNativeAudioSticker } = hasNativeSoundStickerProto();
+
+  if (hasNativeStickerAudio && hasNativeAudioSticker && !activeWireCapture) {
+    return;
+  }
 
   if (Message[PATCH_FLAG]) {
     return;
@@ -147,44 +167,37 @@ export function patchWAProtoForSoundStickers({ onWireCapture } = {}) {
   const origMessageEncode = Message.encode;
   const origMessageDecode = Message.decode;
 
-  const hasNativeStickerAudio = Object.prototype.hasOwnProperty.call(
-    StickerMessage.prototype,
-    'audioMessage'
-  );
-  const hasNativeAudioSticker = Object.prototype.hasOwnProperty.call(
-    Message.prototype,
-    'audioStickerMessage'
-  );
-
-  StickerMessage.encode = function encodeWithAudio(m, w) {
-    w = origStickerEncode(m, w);
-    if (!hasNativeStickerAudio && m?.audioMessage != null && Object.hasOwnProperty.call(m, 'audioMessage')) {
-      // Field 26, wireType 2 => (26 << 3) | 2 = 210
-      proto.Message.AudioMessage.encode(m.audioMessage, w.uint32(210).fork()).ldelim();
-    }
-    return w;
-  };
-
-  Message.encode = function encodeWithAudioSticker(m, w) {
-    const wrapperBytes = m?.[SOUND_STICKER_WRAPPER];
-    if (wrapperBytes) {
-      // Keep `stickerMessage` on the JS object so Baileys sets <enc mediatype="sticker">,
-      // but replace it on the wire with field 134 (audioStickerMessage).
-      const { stickerMessage: _visibleOnlyToBaileys, ...rest } = m;
-      w = origMessageEncode(rest, w);
-      // Field 134, wireType 2 => (134 << 3) | 2 = 1074
-      w.uint32(1074).bytes(wrapperBytes);
+  if (!hasNativeStickerAudio || !hasNativeAudioSticker) {
+    StickerMessage.encode = function encodeWithAudio(m, w, ...args) {
+      w = origStickerEncode(m, w, ...args);
+      if (!hasNativeStickerAudio && m?.audioMessage != null && Object.hasOwnProperty.call(m, 'audioMessage')) {
+        // Field 26, wireType 2 => (26 << 3) | 2 = 210
+        proto.Message.AudioMessage.encode(m.audioMessage, w.uint32(210).fork()).ldelim();
+      }
       return w;
-    }
-    w = origMessageEncode(m, w);
-    if (!hasNativeAudioSticker && m?.audioStickerMessage != null && Object.hasOwnProperty.call(m, 'audioStickerMessage')) {
-      // Field 134, wireType 2 => (134 << 3) | 2 = 1074
-      proto.Message.FutureProofMessage.encode(m.audioStickerMessage, w.uint32(1074).fork()).ldelim();
-    }
-    return w;
-  };
+    };
 
-  StickerMessage.decode = function decodeWithAudio(r, l, e) {
+    Message.encode = function encodeWithAudioSticker(m, w, ...args) {
+      const wrapperBytes = m?.[SOUND_STICKER_WRAPPER];
+      if (wrapperBytes) {
+        // Keep `stickerMessage` on the JS object so Baileys sets <enc mediatype="sticker">,
+        // but replace it on the wire with field 134 (audioStickerMessage).
+        const { stickerMessage: _visibleOnlyToBaileys, ...rest } = m;
+        w = origMessageEncode(rest, w, ...args);
+        // Field 134, wireType 2 => (134 << 3) | 2 = 1074
+        w.uint32(1074).bytes(wrapperBytes);
+        return w;
+      }
+      w = origMessageEncode(m, w, ...args);
+      if (!hasNativeAudioSticker && m?.audioStickerMessage != null && Object.hasOwnProperty.call(m, 'audioStickerMessage')) {
+        // Field 134, wireType 2 => (134 << 3) | 2 = 1074
+        proto.Message.FutureProofMessage.encode(m.audioStickerMessage, w.uint32(1074).fork()).ldelim();
+      }
+      return w;
+    };
+  }
+
+  StickerMessage.decode = function decodeWithAudio(r, l, e, ...rest) {
     if (!(r instanceof Reader)) {
       r = Reader.create(r);
     }
@@ -192,7 +205,7 @@ export function patchWAProtoForSoundStickers({ onWireCapture } = {}) {
     const endPos = l === undefined ? r.len : r.pos + l;
     const rawSlice = r.buf.subarray(startPos, endPos);
 
-    const decoded = origStickerDecode(r, l, e);
+    const decoded = origStickerDecode(r, l, e, ...rest);
 
     try {
       const entries = readRawWireSlice(rawSlice);
@@ -222,7 +235,7 @@ export function patchWAProtoForSoundStickers({ onWireCapture } = {}) {
     return decoded;
   };
 
-  Message.decode = function decodeWithAudioSticker(r, l, e) {
+  Message.decode = function decodeWithAudioSticker(r, l, e, ...rest) {
     if (!(r instanceof Reader)) {
       r = Reader.create(r);
     }
@@ -230,7 +243,7 @@ export function patchWAProtoForSoundStickers({ onWireCapture } = {}) {
     const endPos = l === undefined ? r.len : r.pos + l;
     const rawSlice = r.buf.subarray(startPos, endPos);
 
-    const decoded = origMessageDecode(r, l, e);
+    const decoded = origMessageDecode(r, l, e, ...rest);
 
     try {
       const entries = readRawWireSlice(rawSlice);
@@ -301,6 +314,16 @@ export function buildSoundStickerMessage(
   };
 
   if (wrapped) {
+    const { hasNativeStickerAudio, hasNativeAudioSticker } = hasNativeSoundStickerProto();
+    if (hasNativeAudioSticker && hasNativeStickerAudio) {
+      return {
+        audioStickerMessage: {
+          message: {
+            stickerMessage,
+          },
+        },
+      };
+    }
     const wrapperBytes = buildAudioStickerWrapperBytes(stickerMessage, audioMessage);
     return {
       stickerMessage,

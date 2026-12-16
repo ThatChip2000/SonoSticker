@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import makeWASocket, {
+  DEFAULT_CONNECTION_CONFIG,
   DisconnectReason,
   fetchLatestBaileysVersion,
   fetchLatestWaWebVersion,
@@ -11,7 +12,6 @@ import makeWASocket, {
   prepareWAMessageMedia,
   useMultiFileAuthState,
 } from '@whiskeysockets/baileys';
-import { Boom } from '@hapi/boom';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import {
@@ -57,28 +57,67 @@ const rootDir = path.resolve(__dirname, '..');
 const authDir = path.join(rootDir, 'auth_info');
 
 const WA_VERSION_FETCH_TIMEOUT_MS = 8000;
+const WA_VERSION_CACHE_TTL_MS = 30 * 60 * 1000;
 const RECONNECT_BASE_DELAY_MS = 2000;
 const RECONNECT_MAX_DELAY_MS = 30000;
 
+let cachedWaVersion = null;
+
 /**
- * Resolves the latest live WhatsApp Web client revision with fallback to Baileys' bundled default.
+ * Clears the cached live WhatsApp Web version so the next attempt re-fetches from WA Web.
  */
-export async function resolveWaVersion() {
+export function invalidateWaVersionCache() {
+  cachedWaVersion = null;
+}
+
+async function withTimeout(promise, ms) {
+  let timer = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timeout after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Resolves the latest live WhatsApp Web client revision with short-lived caching and multi-tier fallback.
+ */
+export async function resolveWaVersion({ forceRefresh = false } = {}) {
+  if (
+    !forceRefresh &&
+    cachedWaVersion &&
+    Date.now() - cachedWaVersion.fetchedAt < WA_VERSION_CACHE_TTL_MS
+  ) {
+    return { version: cachedWaVersion.version, source: 'wa-web-cache' };
+  }
+
   try {
     const waWeb = await fetchLatestWaWebVersion({
       signal: AbortSignal.timeout(WA_VERSION_FETCH_TIMEOUT_MS),
     });
     if (waWeb?.isLatest && Array.isArray(waWeb.version)) {
+      cachedWaVersion = { version: waWeb.version, fetchedAt: Date.now() };
       return { version: waWeb.version, source: 'wa-web' };
     }
   } catch {
     // Fall back to Baileys' repository version if WhatsApp Web is unreachable.
   }
 
-  const fallback = await fetchLatestBaileysVersion({
-    signal: AbortSignal.timeout(WA_VERSION_FETCH_TIMEOUT_MS),
-  });
-  return { version: fallback.version, source: 'baileys-fallback' };
+  try {
+    const fallback = await withTimeout(fetchLatestBaileysVersion(), WA_VERSION_FETCH_TIMEOUT_MS);
+    if (fallback?.isLatest && Array.isArray(fallback.version)) {
+      return { version: fallback.version, source: 'baileys-fallback' };
+    }
+  } catch {
+    // Fall back to Baileys' bundled default version when offline.
+  }
+
+  return { version: DEFAULT_CONNECTION_CONFIG.version, source: 'baileys-bundled' };
 }
 
 class WhatsAppService {
@@ -183,10 +222,7 @@ class WhatsAppService {
         }
 
         if (connection === 'close') {
-          const statusCode =
-            lastDisconnect?.error instanceof Boom
-              ? lastDisconnect.error.output?.statusCode
-              : undefined;
+          const statusCode = lastDisconnect?.error?.output?.statusCode;
           const errorMessage = lastDisconnect?.error?.message || '';
           const isLoggedOut = statusCode === DisconnectReason.loggedOut;
           const isBadSession = statusCode === DisconnectReason.badSession;
@@ -195,6 +231,10 @@ class WhatsAppService {
           console.warn(
             `[WA] Conexión cerrada (código: ${statusCode ?? 'desconocido'}${errorMessage ? `, ${errorMessage}` : ''})`
           );
+
+          if (statusCode === 405) {
+            invalidateWaVersionCache();
+          }
 
           this.sock = null;
           this.state.status = 'disconnected';
@@ -239,7 +279,28 @@ class WhatsAppService {
     } catch (err) {
       if (token === this.sessionToken) {
         this.state.status = 'disconnected';
-        this.state.lastError = err.message;
+        console.warn('[WA] Error iniciando conexión:', err?.message || err);
+        if (!this.manualLogout) {
+          if (err?.name === 'AuthFileCorruptError') {
+            this.state.user = null;
+            this.reconnectAttempts = 0;
+            await fs.rm(authDir, { recursive: true, force: true }).catch(() => {});
+            this.state.lastError =
+              'Archivo de sesión local corrupto. Limpiando credenciales y generando nuevo QR...';
+            this.scheduleReconnect(1500);
+          } else {
+            this.reconnectAttempts += 1;
+            const delayMs = Math.min(
+              RECONNECT_MAX_DELAY_MS,
+              RECONNECT_BASE_DELAY_MS * Math.pow(2, this.reconnectAttempts - 1)
+            );
+            const delaySec = Math.round(delayMs / 1000);
+            this.state.lastError = `Error iniciando WhatsApp (${err?.message || 'sin conexión'}). Reintentando en ${delaySec} s...`;
+            this.scheduleReconnect(delayMs);
+          }
+        } else {
+          this.state.lastError = err?.message || 'Sesión cerrada.';
+        }
       }
     } finally {
       if (token === this.sessionToken) {

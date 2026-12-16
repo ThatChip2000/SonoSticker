@@ -258,12 +258,12 @@
               <input
                 id="imageFileInput"
                 type="file"
-                accept=".png,.jpg,.jpeg,.webp,image/*"
+                accept=".png,.jpg,.jpeg,.webp,.gif,.mp4,.mov,.webm,.mkv,.avi,image/*,video/*"
                 hidden
               />
               <div class="dropzone-content">
-                <span class="dropzone-title">1. Imagen estática</span>
-                <span id="imageFileName" class="dropzone-hint">PNG (con transparencia), JPG o WebP</span>
+                <span class="dropzone-title">1. Imagen estática (o video)</span>
+                <span id="imageFileName" class="dropzone-hint">PNG (con transparencia), JPG, WebP o video (toma un fotograma)</span>
               </div>
             </div>
 
@@ -289,7 +289,8 @@
           <div class="preview-stage-row">
             <div class="square-frame checkerboard">
               <img id="staticImagePreview" class="hidden contain-fit" alt="Vista previa de imagen" />
-              <div id="staticImagePlaceholder" class="frame-placeholder">Sube una imagen</div>
+              <video id="staticVideoPreview" class="hidden contain-fit" controls muted playsinline preload="auto"></video>
+              <div id="staticImagePlaceholder" class="frame-placeholder">Sube una imagen o video</div>
             </div>
 
             <div class="trim-box">
@@ -329,6 +330,10 @@
                 Reproducir tramo en loop
               </button>
             </div>
+          </div>
+
+          <div id="staticVideoFrameHint" class="micro-note hidden">
+            Fotograma del video seleccionado: <strong id="staticVideoFrameTime">0.0 s</strong> (pausa en el momento que quieras).
           </div>
 
           <div class="controls-grid">

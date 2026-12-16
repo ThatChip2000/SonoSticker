@@ -336,7 +336,8 @@ export async function processImageAudioToSoundSticker(imagePath, audioSourcePath
   await fs.mkdir(outputDir, { recursive: true });
 
   const fitMode = options.fitMode === 'cover' ? 'cover' : 'contain';
-  let webpQuality = Math.round(clamp(options.webpQuality, 10, 95, 75));
+  const requestedFrameSec = clamp(options.frameSec, 0, 36000, 0);
+  const initialWebpQuality = Math.round(clamp(options.webpQuality, 10, 95, 75));
   const audioBitrateKbps = Math.round(clamp(options.audioBitrateKbps, 12, 96, 32));
   const audioVolume = clamp(options.audioVolume, 0.2, 2.0, 1.0);
   const autoFitLimit = parseBool(options.autoFitLimit, false);
@@ -344,10 +345,12 @@ export async function processImageAudioToSoundSticker(imagePath, audioSourcePath
   const webpPath = path.join(outputDir, 'sticker.webp');
   const audioPath = path.join(outputDir, 'audio.ogg');
 
-  const encodeStaticWebp = async (targetQuality) => {
+  const encodeStaticWebp = async (targetQuality, seekSec = 0) => {
     const vf = buildSquareScaleFilter(fitMode, null);
+    const seekArgs = seekSec > 0 ? ['-ss', String(seekSec)] : [];
     await runFfmpeg([
       '-y',
+      ...seekArgs,
       '-i',
       imagePath,
       '-map',
@@ -372,18 +375,47 @@ export async function processImageAudioToSoundSticker(imagePath, audioSourcePath
     return stat.size;
   };
 
-  let webpSizeBytes = await encodeStaticWebp(webpQuality);
-  const staticTargetBytes = STATIC_LIMIT_BYTES - EXIF_RESERVE_BYTES;
+  const encodeWebpTask = async () => {
+    let quality = initialWebpQuality;
+    let effectiveFrameSec = 0;
 
-  if (autoFitLimit && webpSizeBytes >= staticTargetBytes) {
-    for (let attempt = 0; attempt < 4 && webpSizeBytes >= staticTargetBytes; attempt++) {
-      webpQuality = Math.max(15, webpQuality - 15);
-      webpSizeBytes = await encodeStaticWebp(webpQuality);
+    if (requestedFrameSec > 0) {
+      const inputProbe = await probeMedia(imagePath);
+      if (inputProbe.durationSec != null && inputProbe.durationSec > 0.1) {
+        effectiveFrameSec = Math.min(
+          requestedFrameSec,
+          Math.max(0, Number((inputProbe.durationSec - 0.05).toFixed(3)))
+        );
+      }
     }
-  }
 
-  let audioResult = null;
-  if (audioSourcePath) {
+    let sizeBytes = 0;
+    try {
+      sizeBytes = await encodeStaticWebp(quality, effectiveFrameSec);
+    } catch (err) {
+      if (effectiveFrameSec <= 0) throw err;
+      effectiveFrameSec = 0;
+      sizeBytes = await encodeStaticWebp(quality, 0);
+    }
+
+    if (sizeBytes === 0 && effectiveFrameSec > 0) {
+      effectiveFrameSec = 0;
+      sizeBytes = await encodeStaticWebp(quality, 0);
+    }
+
+    const staticTargetBytes = STATIC_LIMIT_BYTES - EXIF_RESERVE_BYTES;
+
+    if (autoFitLimit && sizeBytes >= staticTargetBytes) {
+      for (let attempt = 0; attempt < 4 && sizeBytes >= staticTargetBytes; attempt++) {
+        quality = Math.max(15, quality - 15);
+        sizeBytes = await encodeStaticWebp(quality, effectiveFrameSec);
+      }
+    }
+    return quality;
+  };
+
+  const encodeAudioTask = async () => {
+    if (!audioSourcePath) return null;
     const audioProbeInput = await probeMedia(audioSourcePath);
     if (!audioProbeInput.hasAudio) {
       throw new Error('El archivo seleccionado no contiene pista de audio.');
@@ -395,14 +427,16 @@ export async function processImageAudioToSoundSticker(imagePath, audioSourcePath
       5,
       'audio'
     );
-    audioResult = await encodeNormalizedOpusAudio(audioSourcePath, audioPath, {
+    return encodeNormalizedOpusAudio(audioSourcePath, audioPath, {
       startSec: audioTrim.startSec,
       durationSec: audioTrim.durationSec,
       audioBitrateKbps,
       audioVolume,
       autoFitLimit,
     });
-  }
+  };
+
+  const [appliedWebpQuality, audioResult] = await Promise.all([encodeWebpTask(), encodeAudioTask()]);
 
   const audioBuffer = audioResult ? await fs.readFile(audioPath) : null;
   const rawWebp = await fs.readFile(webpPath);
@@ -412,7 +446,7 @@ export async function processImageAudioToSoundSticker(imagePath, audioSourcePath
     audioBuffer,
   });
   await fs.writeFile(webpPath, webpWithExif);
-  webpSizeBytes = webpWithExif.length;
+  const webpSizeBytes = webpWithExif.length;
 
   return {
     webpPath,
@@ -425,7 +459,7 @@ export async function processImageAudioToSoundSticker(imagePath, audioSourcePath
     limitBytes: STATIC_LIMIT_BYTES,
     withinLimit: webpSizeBytes < STATIC_LIMIT_BYTES,
     appliedSettings: {
-      webpQuality,
+      webpQuality: appliedWebpQuality,
       audioBitrateKbps: audioResult ? audioResult.appliedAudioBitrateKbps : null,
       fitMode,
       audioSource: audioResult ? 'custom' : 'none',

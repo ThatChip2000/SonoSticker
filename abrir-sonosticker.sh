@@ -9,7 +9,7 @@ fi
 
 if [ ! -d "node_modules" ]; then
   echo "Instalando dependencias por primera vez..."
-  npm install
+  npm install --omit=dev
 fi
 
 exec npm start

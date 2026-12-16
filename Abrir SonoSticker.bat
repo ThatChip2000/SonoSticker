@@ -47,7 +47,7 @@ exit /b 1
 :node_ready
 if exist "node_modules" goto start_app
 echo Instalando dependencias por primera vez ^(solo toma unos segundos^)...
-call npm install
+call npm install --omit=dev
 if errorlevel 1 (
   echo.
   echo [ERROR] Fallo la instalacion de dependencias.

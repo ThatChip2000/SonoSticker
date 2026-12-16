@@ -189,6 +189,7 @@ export function createApp() {
           previewDir,
           {
             fitMode: req.body.fitMode,
+            frameSec: req.body.frameSec,
             webpQuality: req.body.webpQuality,
             audioStartSec: req.body.audioStartSec,
             audioDurationSec: req.body.audioDurationSec,

@@ -2,13 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import makeWASocket, {
+  DEFAULT_CONNECTION_CONFIG,
   DisconnectReason,
   fetchLatestBaileysVersion,
   fetchLatestWaWebVersion,
   prepareWAMessageMedia,
   useMultiFileAuthState,
 } from '@whiskeysockets/baileys';
-import { Boom } from '@hapi/boom';
 import pino from 'pino';
 import qrcode from 'qrcode-terminal';
 import {
@@ -172,8 +172,15 @@ async function resolvePocWaVersion() {
   } catch {
     // Fall back to Baileys' bundled version if WhatsApp Web is unreachable.
   }
-  const fallback = await fetchLatestBaileysVersion({ signal: AbortSignal.timeout(8000) });
-  return fallback.version;
+  try {
+    const fallback = await fetchLatestBaileysVersion();
+    if (fallback?.isLatest && Array.isArray(fallback.version)) {
+      return fallback.version;
+    }
+  } catch {
+    // Fall back to Baileys' bundled default version when offline.
+  }
+  return DEFAULT_CONNECTION_CONFIG.version;
 }
 
 async function startBot() {
@@ -203,10 +210,7 @@ async function startBot() {
     }
 
     if (connection === 'close') {
-      const statusCode =
-        lastDisconnect?.error instanceof Boom
-          ? lastDisconnect.error.output?.statusCode
-          : undefined;
+      const statusCode = lastDisconnect?.error?.output?.statusCode;
       const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
       console.log(`[WA] Conexión cerrada (status=${statusCode}). Reconectar=${shouldReconnect}`);
       if (shouldReconnect) {
